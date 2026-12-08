@@ -57,9 +57,9 @@ Record accuracy on DroneMMset, mean of 10 seeds:
 
 | Optical representation | Clean (D00→D01 / D01→D00) | Background-only $G_{\mathrm{bg}}$ ↓ | Target-follow $F_{\mathrm{tgt}}$ ↑ |
 |---|---:|---:|---:|
-| DINOv2-L (raw crop) | 0.999 / 0.996 | 1.02 / 1.03 | 0.005 / 0.000 |
-| DINOv2-L (masked target crop, `audit.target_masked_crop`) | 0.967 / 0.977 | **0.02 / 0.15** | 0.731 / 0.673 |
-| Lightweight appearance tokens (`--names ...vs01..vi02`) | 0.983 / 0.959 | **0.28 / 0.25** | **0.963 / 0.869** |
+| DINOv2-L (raw crop) | 0.967 / 0.964 | 1.02 / 1.03 | 0.711 / 0.519 |
+| DINOv2-L + our mask (`audit.target_masked_crop`) | 0.967 / 0.977 | **0.02 / 0.15** | 0.731 / **0.673** |
+| Compact token (ours, 512-d, `--names ...vs01..vi02`) | 0.957 / 0.957 | 0.29 / 0.30 | **0.963** / 0.560 |
 | Appearance + 23-D pure kinematics (`--kinematics-only`) | 0.987 / 0.959 | — | 0.872 / 0.555 |
 
 ### Skewed & partial deployment fleets (10 seeds, `--eps-recenter`)
