@@ -16,6 +16,8 @@ import torch
 import torch.nn.functional as F
 
 IDS = ["T0001", "T0010", "T0011", "T0100", "T0101"]
+# 23 pure kinematics-and-vibration indices of the 37-d trajectory token (excluding 12 raw position/area and 2 contrast dims)
+KINEMATICS_IDX = list(range(0, 15)) + list(range(27, 35))
 
 
 # ------------------------------------------------------------------ counterfactual crops (no fitting)
@@ -68,6 +70,20 @@ def scale_norm(x, area, out=16):
     for s in side.unique().tolist():
         i = (side == s).nonzero()[:, 0]; a = 32 - s // 2
         res[i] = F.interpolate(x[i, a:a + s, a:a + s][:, None], size=(out, out), mode="area")[:, 0]
+    return res
+
+
+def target_masked_crop(t, out=64):
+    """Target-centered masked crop used for the DINOv2-L (masked) control: pixels outside the 1-px dilated target mask are
+    filled with neutral 0.5, and a square of side 4*sqrt(area) around the target centre is zoomed to (out, out)."""
+    m, area = target_mask(t.mean(1))
+    md = F.max_pool2d(m[:, None].float(), 3, 1, 1) > 0
+    masked = torch.where(md, t, torch.full_like(t, 0.5))
+    side = (4 * area.clamp(min=1).float().sqrt()).clamp(8, 64).long()
+    res = torch.full((len(t), t.shape[1], out, out), 0.5, device=t.device, dtype=t.dtype)
+    for s in side.unique().tolist():
+        i = (side == s).nonzero()[:, 0]; a = 32 - s // 2
+        res[i] = F.interpolate(masked[i, :, a:a + s, a:a + s], size=(out, out), mode="bilinear", align_corners=False)
     return res
 
 

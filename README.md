@@ -1,6 +1,8 @@
 # Cross-Session Drone Identification by Radio-Frequency-Anchored Optical Feature Fusion
 
-Core implementation of **RAFF** (radio-frequency-anchored feature fusion), the method in the manuscript of the same title.
+Core implementation of **RAFF** (radio-frequency-anchored feature fusion), accompanying our 10-page IEEE TIFS manuscript:
+- **Manuscript (10 pages, compiled PDF)**: [paper/RAFF_TIFS_10pages.pdf](paper/RAFF_TIFS_10pages.pdf)
+
 Section, equation, figure and algorithm numbers in the code refer to that manuscript.
 
 ## Problem
@@ -25,7 +27,7 @@ model (DJI Air 2S). Two radio-frequency (RF) receivers and four cameras, two vis
    window cross-entropy, a record-bag loss and a session-adversarial loss on unlabelled deployment windows. Its RF view then gives
    every deployment record an *RF anchor* score.
 4. **In-session naming.** Five rounds, each with three steps:
-   - **Balanced names.** Sinkhorn balancing turns the record scores into soft names, the same number of records per drone.
+   - **Balanced / KL-relaxed names.** Sinkhorn balancing turns the record scores into soft names, giving the same number of records per drone under balanced fleets; a semi-relaxed KL-marginal Sinkhorn variant (`--unbal 0.5`, $\gamma = 0.5$) relaxes column balance for skewed or partial fleets.
    - **Cross-fitting.** The deployment records are split into five folds. Each fold network restarts from the enrolment network
      and learns the names of the other folds. On half of the windows it sees only the optical tokens, so the names must be
      learned through the cameras.
@@ -40,27 +42,47 @@ Deployment labels are never used for training or naming; they only score the res
 
 ## Results
 
-Record accuracy on DroneMMset, two directions between sessions D00 and D01, mean of 10 seeds:
+Record accuracy on DroneMMset, mean of 10 seeds:
 
-| Method | D00 → D01 | D01 → D00 |
-|---|---|---|
-| RF only (the RF anchor) | 0.828 | 0.755 |
-| Optical only (trained on the enrolment labels) | 0.199 | 0.191 |
-| CBST, the best published method in our comparison, adapted to record decisions | 0.917 | 0.885 |
-| **RAFF** | **0.988** | **0.957** |
+### Cross-session & within-session identification
+
+| Method | D00 → D01 | D01 → D00 | Within D00 | Within D01 |
+|---|---:|---:|---:|---:|
+| RF only (RF anchor) | 0.828 | 0.755 | 0.872 | 0.836 |
+| Optical only (enrolment labels) | 0.199 | 0.191 | 0.956 | 0.832 |
+| CBST (best published baseline, record-adapted) | 0.917 | 0.885 | — | — |
+| **RAFF** | **0.988** | **0.957** | **0.976** | **0.972** |
+
+### Counterfactual target audit & trajectory split (10 seeds)
+
+| Optical representation | Clean (D00→D01 / D01→D00) | Background-only $G_{\mathrm{bg}}$ ↓ | Target-follow $F_{\mathrm{tgt}}$ ↑ |
+|---|---:|---:|---:|
+| DINOv2-L (raw crop) | 0.999 / 0.996 | 1.02 / 1.03 | 0.005 / 0.000 |
+| DINOv2-L (masked target crop, `audit.target_masked_crop`) | 0.967 / 0.977 | **0.02 / 0.15** | 0.731 / 0.673 |
+| Lightweight appearance tokens (`--names ...vs01..vi02`) | 0.983 / 0.959 | **0.28 / 0.25** | **0.963 / 0.869** |
+| Appearance + 23-D pure kinematics (`--kinematics-only`) | 0.987 / 0.959 | — | 0.872 / 0.555 |
+
+### Skewed & partial deployment fleets (10 seeds, `--eps-recenter`)
+
+| Deployment fleet | RF anchor (D00→D01 / D01→D00) | Balanced Sinkhorn | Unbalanced Sinkhorn ($\gamma=0.5$) |
+|---|---:|---:|---:|
+| Balanced (1:1, 75 recs) | 0.828 / 0.755 | **0.988 / 0.957** | 0.980 / 0.937 |
+| 5:1 skewed (`--imb-mode skew5`, 48 recs) | 0.744 / 0.638 | 0.823 / 0.802 | **0.912** / 0.792 |
+| Missing identity (`--imb-mode drop1`, 4/5, 60 recs) | 0.700 / 0.657 | 0.828 / 0.827 | 0.825 / **0.852** |
 
 ## Files
 
 | File | Content | Manuscript |
 |---|---|---|
+| [paper/RAFF_TIFS_10pages.pdf](paper/RAFF_TIFS_10pages.pdf) | Complete 10-page IEEE TIFS manuscript (compiled PDF) | Full paper |
 | [tokens_rf.py](tokens_rf.py) | Blind OFDM fingerprint per segment and receiver; oscillator error ε from the arrival times of repeated reference symbols | Sec. IV-B |
 | [tokens_optical.py](tokens_optical.py) | Appearance token and trajectory token per camera and window | Sec. IV-B |
-| [data.py](data.py) | Session split; token loading, standardization with enrolment statistics, availability, sensor dropout | Eq. (8), Sec. IV-C |
+| [data.py](data.py) | Session split, skewed/partial fleet sub-sampling, subset ε re-centering, 23-D kinematics slice, token standardisation & sensor dropout | Eq. (8), Sec. IV-C |
 | [model.py](model.py) | Token fusion network | Sec. IV-C, Eqs. (8)–(9) |
 | [enrol.py](enrol.py) | Enrolment training on the RF view | Sec. IV-D, Eqs. (10)–(12) |
-| [naming.py](naming.py) | RF anchor, balanced naming, cross-fitting, RF-token masking, renaming, inference | Sec. IV-E, Eqs. (13)–(16), Algorithm 1 |
-| [audit.py](audit.py) | Background-only and target-transplant crops, token swap after naming, G_bg and F_tgt | Sec. IV-F, Eqs. (17)–(18) |
-| [run.py](run.py) | One cross-session run of Algorithm 1 | Algorithm 1 |
+| [naming.py](naming.py) | RF anchor, balanced & KL-relaxed unbalanced Sinkhorn naming, cross-fitting, RF-token masking, renaming, inference | Sec. IV-E, Eqs. (13)–(16), Algorithm 1 |
+| [audit.py](audit.py) | Background-only, target-transplant, and target-masked crops (`target_masked_crop`), 23-D `KINEMATICS_IDX`, token swap, $G_{\mathrm{bg}}$ and $F_{\mathrm{tgt}}$ | Sec. IV-F, Eqs. (17)–(18) |
+| [run.py](run.py) | One cross-session run of Algorithm 1 (supports `--unbal`, `--imb-mode`, `--eps-recenter`, `--kinematics-only`, `--audit`) | Algorithm 1 |
 
 ## Data
 
@@ -115,12 +137,25 @@ then CPU.
 - The audit in the manuscript uses the appearance tokens without the trajectory tokens:
   `--names fp02,fp01,eps,vs01,vs02,vi01,vi02`.
 
+**Skewed / partial fleets and 23-D kinematics trajectory split.**
+```bash
+# 5:1 skewed deployment fleet with subset epsilon re-centering and KL-relaxed Sinkhorn (gamma = 0.5)
+python run.py --windows data/windows.csv \
+  --tokens data/rf_tokens.npz,data/appearance_tokens.npz,data/trajectory_tokens.npz \
+  --train D00 --test D01 --seed 0 --imb-mode skew5 --eps-recenter --unbal 0.5
+
+# 23-D pure kinematics-and-vibration trajectory tokens (excluding raw image position/area)
+python run.py --windows data/windows.csv \
+  --tokens data/rf_tokens.npz,data/appearance_tokens.npz,data/trajectory_tokens.npz \
+  --train D00 --test D01 --seed 0 --kinematics-only
+```
+
 ## Settings
 
 - **Training dropout.** Every sensor is dropped with probability 0.2, and all cameras together with probability 0.5, but a
   window always keeps at least one token.
-- **Network.** 1.74 M parameters: token perceptrons d → 128 → 256, then two pre-norm Transformer layers (4 heads, width 256,
-  feed-forward 512), then layer norm → dropout 0.3 → linear map to the 5 drones.
+- **Network & runtime.** 1.74 M parameters in this condensed release (2.43 M in the full multi-baseline experiment harness reported in the manuscript): token perceptrons d → 128 → 256, then two pre-norm Transformer layers (4 heads, width 256,
+  feed-forward 512), then layer norm → dropout 0.3 → linear map to the 5 drones. Solo inference takes 0.415 s over 4,800 deployment windows (0.086 ms/window) on an MTT S4000 GPU.
 - **Enrolment.**
   - 60 epochs (1140 steps); every batch holds 16 records × 16 windows.
   - AdamW (learning rate 1e-3, weight decay 0.05), one-cycle schedule with 5 % warm-up, gradient clipping at 1.0, label
@@ -152,7 +187,19 @@ Python 3.10 or later, PyTorch, NumPy and pandas; `tokens_rf.py` also needs SciPy
 
 ## Citation
 
-Citation details will be added when the manuscript is published. Please also cite the dataset:
+If you find this code or manuscript useful, please cite:
+
+```bibtex
+@article{zhang2026raff,
+  author  = {Zhang, Xinbin and Tang, Tiantian and Gui, Guan},
+  title   = {Cross-Session Drone Identification by Radio-Frequency-Anchored Optical Feature Fusion},
+  journal = {IEEE Transactions on Information Forensics and Security},
+  note    = {Manuscript under review},
+  year    = {2026}
+}
+```
+
+Please also cite the DroneMMset dataset:
 
 ```bibtex
 @misc{zhang2025dronemmset,

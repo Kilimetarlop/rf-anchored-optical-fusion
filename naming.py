@@ -31,13 +31,22 @@ def record_mean(lp, rec):
     return (s / torch.bincount(inv, minlength=len(u))[:, None].float())[inv]
 
 
-def balanced_names(lpw, rec, it=50):
+def balanced_names(lpw, rec, it=50, unbal=0.0):
     """Eq. (14): fifty Sinkhorn iterations turn the record scores S into soft names Q; every row sums to 1 and every identity
-    receives |I_d| / N records. Input and output are broadcast to the windows."""
+    receives |I_d| / N records when unbal == 0. Setting 0 < unbal <= 1 uses semi-relaxed KL-marginal Sinkhorn (gamma = unbal)
+    for skewed or missing-identity deployment fleets. Input and output are broadcast to the windows."""
     _, first = np.unique(rec.cpu().numpy(), return_index=True); inv = torch.unique(rec, return_inverse=True)[1]
-    P = torch.exp(lpw[torch.as_tensor(first, device=lpw.device)] - lpw.max())
-    for _ in range(it):
-        P = P / P.sum(0, keepdim=True) / P.shape[1]; P = P / P.sum(1, keepdim=True)
+    K = torch.exp(lpw[torch.as_tensor(first, device=lpw.device)] - lpw.max())
+    if unbal > 0:
+        u = torch.ones(K.shape[0], device=K.device); r0 = K.shape[0] / K.shape[1]
+        for _ in range(it):
+            v = (r0 / (K.T @ u).clamp_min(1e-12)).pow(unbal)
+            u = 1.0 / (K @ v).clamp_min(1e-12)
+        P = u[:, None] * K * v[None, :]
+    else:
+        P = K
+        for _ in range(it):
+            P = P / P.sum(0, keepdim=True) / P.shape[1]; P = P / P.sum(1, keepdim=True)
     return (P / P.sum(1, keepdim=True))[inv]
 
 
@@ -53,14 +62,14 @@ def fold_logprobs(nets, fold_of, X, idx, view):
 
 
 def name_in_session(net, X, y, tr, te, seed, rounds=5, folds=5, ep=20, lr=1e-3, lr_mult=0.3, wd=0.05, batch=256, rf_mask=0.5,
-                    w=1.0, log=print):
+                    w=1.0, unbal=0.0, log=print):
     """Algorithm 1, Steps 3-5. net is psi_0 after enrolment; it is never changed, and every fold network of every round restarts
     from it. Labels y are read on enrolment windows; the deployment labels y[te] are read only for the printed readouts.
     Returns the last-round fold networks, the fold of every window and the readouts."""
     dev = te.device; rec = X.rec[te]; true = y[te]
     racc = lambda lp: float((record_mean(lp, rec).argmax(1) == true).float().mean())          # readout only
     lp_rf = record_mean(F.log_softmax(view_logits(net, X, te, "rf"), 1), rec)                 # RF anchor, Eq. (13)
-    Q = torch.zeros(len(y), 5, device=dev); Q[te] = balanced_names(lp_rf, rec)               # names Q^(0), Step 3
+    Q = torch.zeros(len(y), 5, device=dev); Q[te] = balanced_names(lp_rf, rec, unbal=unbal)  # names Q^(0), Step 3
     names = Q[te].argmax(1)
     ex = {"rf_anchor": racc(lp_rf), "names_r0": float((names == true).float().mean())}
     urec = torch.unique(rec); g = torch.Generator().manual_seed(seed)
@@ -93,7 +102,7 @@ def name_in_session(net, X, y, tr, te, seed, rounds=5, folds=5, ep=20, lr=1e-3, 
             nets.append(m.eval())
         lps = {v: fold_logprobs(nets, fold_of, X, te, v) for v in ("full", "rf", "vis")}      # held-out scores
         for v, lp in lps.items(): ex[f"r{rnd}_{v}"] = racc(lp)
-        Q[te] = balanced_names(record_mean(lps["rf"] + lps["vis"], rec), rec)                # Eq. (16), then Eq. (14): Step 5
+        Q[te] = balanced_names(record_mean(lps["rf"] + lps["vis"], rec), rec, unbal=unbal)   # Eq. (16), then Eq. (14): Step 5
         new = Q[te].argmax(1)
         ex[f"r{rnd}_names"] = float((new == true).float().mean())
         ex[f"r{rnd}_renamed"] = int(torch.unique(rec[new != names]).numel()); names = new
